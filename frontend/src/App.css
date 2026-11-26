@@ -1,0 +1,154 @@
+/* ── Intelligent Document Processing - Minimal Layout & Utility Styles ───────── */
+
+@keyframes spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes bounce {
+  0%, 80%, 100% {
+    transform: scale(0);
+  }
+  40% {
+    transform: scale(1);
+  }
+}
+
+/* Dashboard 5-Card Stat Grid */
+.dashboard-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1200px) {
+  .dashboard-stats-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .dashboard-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .dashboard-stats-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Dashboard 3-Column Content Grid */
+.dashboard-analytics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1080px) {
+  .dashboard-analytics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Responsive Two-Panel Review Workspace */
+.review-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(380px, 1.05fr) minmax(440px, 1.25fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 1024px) {
+  .review-workspace-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+/* Responsive QA Assistant Workspace */
+.qa-workspace-grid {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .qa-workspace-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+/* Responsive Stat Grids */
+.stat-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .stat-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.stat-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .stat-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Responsive Table Container */
+.table-responsive {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Smooth Focus Rings */
+input:focus, select:focus, textarea:focus {
+  border-color: #967BAF !important;
+  box-shadow: 0 0 0 3px rgba(150, 123, 175, 0.16) !important;
+}
+
+/* Primary Button Hover */
+.btn-primary-plum {
+  background-color: #967BAF !important;
+  color: #FFFFFF !important;
+}
+
+.btn-primary-plum:hover:not(:disabled) {
+  background-color: #806493 !important;
+}
+
+/* Subtle Card Hover */
+.interactive-card {
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.interactive-card:hover {
+  border-color: #C6B2D9;
+  box-shadow: 0 2px 6px rgba(48, 40, 58, 0.06);
+}

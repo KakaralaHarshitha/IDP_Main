@@ -1,0 +1,130 @@
+:root {
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Light Plum + Soft Lavender + White Palette */
+  --bg-app: #F8F7FB;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #FCFBFE;
+  --bg-sidebar: #D8CBE6;
+  --bg-sidebar-hover: #CBB9DC;
+  --bg-sidebar-active: #EEE7F5;
+
+  /* Brand & Accents */
+  --primary: #967BAF;
+  --primary-hover: #806493;
+  --primary-light: #EEE7F5;
+  --primary-border: #D8CBE6;
+  --secondary-accent: #C6B2D9;
+
+  /* Text */
+  --text-primary: #30283A;
+  --text-secondary: #6F6878;
+  --text-muted: #6F6878;
+  --text-light: #9B93A4;
+  --text-sidebar: #40334F;
+  --text-sidebar-icon: #625174;
+  --text-inverse: #FFFFFF;
+
+  /* Borders & Dividers */
+  --border-subtle: #EAE5EF;
+  --border-strong: #D8CBE6;
+
+  /* Semantic Status Colors */
+  --success: #2E6F56;
+  --success-bg: #EEF7F3;
+  --success-border: #CBE3D7;
+  --warning: #9A5B13;
+  --warning-bg: #FDF7ED;
+  --warning-border: #F2DCB8;
+  --danger: #B43C4E;
+  --danger-bg: #FDF1F3;
+  --danger-border: #F4CCD2;
+
+  /* Subtle Shadows */
+  --shadow-xs: 0 1px 2px rgba(48, 40, 58, 0.04);
+  --shadow-sm: 0 1px 3px rgba(48, 40, 58, 0.06), 0 1px 2px rgba(48, 40, 58, 0.03);
+  --shadow-md: 0 4px 10px rgba(48, 40, 58, 0.06);
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-full: 9999px;
+
+  /* Transitions */
+  --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-normal: 200ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100vh;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #D8CBE6;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #C6B2D9;
+}
+
+/* Typography Helpers */
+h1, h2, h3, h4, h5, h6 {
+  color: var(--text-primary);
+  margin-top: 0;
+  font-weight: 600;
+}
+
+a {
+  color: var(--primary);
+  text-decoration: none;
+  transition: color var(--transition-fast);
+}
+
+a:hover {
+  color: var(--primary-hover);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+button:focus-visible, a:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
