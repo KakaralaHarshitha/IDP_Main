@@ -17,14 +17,6 @@ try:
 except ImportError:
     pass
 
-# Guard pyarrow if blocked by system security policies on Windows
-try:
-    import pyarrow.compute  # noqa: F401
-except (ImportError, OSError):
-    import sys
-    sys.modules["pyarrow"] = None
-    sys.modules["pyarrow.compute"] = None
-
 # ── Paths ────────────────────────────────────────────────────────────
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("IDP_DATA_DIR", str(BASE_DIR / "data")))
@@ -33,49 +25,16 @@ DATABASE_PATH = Path(
     os.environ.get("IDP_DATABASE_PATH", str(DATA_DIR / "documents.db"))
 )
 
-# ── Tesseract ────────────────────────────────────────────────────────
-TESSERACT_CMD = os.environ.get(
-    "TESSERACT_CMD",
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-)
-TESSERACT_PSM = int(os.environ.get("IDP_TESSERACT_PSM", "3"))
-TESSERACT_OEM = int(os.environ.get("IDP_TESSERACT_OEM", "3"))
+# ── EasyOCR configuration ────────────────────────────────────────────
+EASYOCR_LANGUAGES = [
+    lang.strip()
+    for lang in os.environ.get("IDP_EASYOCR_LANGUAGES", "en").split(",")
+    if lang.strip()
+]
+EASYOCR_GPU = os.environ.get("IDP_EASYOCR_GPU", "0") == "1"
+EASYOCR_MODEL_DIR = os.environ.get("IDP_EASYOCR_MODEL_DIR", "").strip() or None
 
-# ── Model configuration (O2 + O3) ───────────────────────────────────
-LAYOUTLM_MODEL = os.environ.get(
-    "IDP_LAYOUTLM_MODEL",
-    "checkpoints/layoutlmv3-fatura2",
-)
-FALLBACK_LAYOUTLM_MODEL = os.environ.get(
-    "IDP_FALLBACK_LAYOUTLM_MODEL",
-    "nielsr/layoutlmv3-finetuned-funsd",
-)
-INVOICE_MODEL_DIR = Path(
-    os.environ.get("IDP_INVOICE_MODEL_DIR", str(BASE_DIR / "checkpoints" / "layoutlmv3-fatura2"))
-)
-
-
-def resolve_model_path(model_identifier: str) -> str:
-    """Resolve a model identifier to an absolute directory path if local, else return as-is."""
-    if not model_identifier:
-        return model_identifier
-    p = Path(model_identifier)
-    if p.is_dir():
-        return str(p.resolve())
-    base_p = BASE_DIR / p
-    if base_p.is_dir():
-        return str(base_p.resolve())
-    return model_identifier
-
-QA_MODEL = os.environ.get(
-    "IDP_QA_MODEL",
-    "impira/layoutlm-document-qa",
-)
-MODELS_CACHE_DIR = Path(
-    os.environ.get("IDP_MODELS_CACHE", str(BASE_DIR / "model_cache"))
-)
-
-# ── Confidence thresholds ────────────────────────────────────────────
+# ── Confidence / Coverage thresholds ─────────────────────────────────
 CONFIDENCE_HIGH = float(os.environ.get("IDP_CONFIDENCE_HIGH", "0.80"))
 CONFIDENCE_MEDIUM = float(os.environ.get("IDP_CONFIDENCE_MEDIUM", "0.50"))
 

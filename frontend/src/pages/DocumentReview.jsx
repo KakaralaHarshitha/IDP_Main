@@ -2,25 +2,24 @@ import { useEffect, useState, useMemo } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import {
   FileText,
-  Sparkles,
   Loader2,
   CheckCircle2,
   AlertCircle,
-  Table2,
   Calculator,
   ExternalLink,
   X,
   ArrowLeft,
   ArrowRight,
+  Trash2,
+  ShieldCheck,
 } from "lucide-react";
 import {
   getDocument,
   getDocuments,
   updateDocument,
   verifyDocument,
-  saveGroundTruth,
+  deleteDocument,
   getDocumentFileUrl,
-  runLayoutLMExtraction,
   getAuditLog,
 } from "../services/api";
 
@@ -36,10 +35,12 @@ export default function DocumentReview() {
 
   const [activeTab, setActiveTab] = useState("edit");
   const [fields, setFields] = useState({});
+  const [formType, setFormType] = useState("");
+  const [formFields, setFormFields] = useState([]);
   const [verified, setVerified] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [runningModel, setRunningModel] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const [zoom, setZoom] = useState(100);
   const [currentPage, setCurrentPage] = useState(1);
@@ -88,19 +89,7 @@ export default function DocumentReview() {
           setDocList(allDocs?.documents || []);
           setCurrentPage(1);
 
-          const isLayoutLM =
-            data.extraction_method === "layoutlm" ||
-            Boolean(data.layoutlm_fields && Object.keys(data.layoutlm_fields).length > 0);
-
-          const sourceFields =
-            isLayoutLM && data.layoutlm_fields
-              ? data.layoutlm_fields
-              : data.invoice_fields || data.extracted_fields || {};
-
-          const initialFields =
-            data.verified && data.invoice_fields && Object.keys(data.invoice_fields).length > 0
-              ? data.invoice_fields
-              : sourceFields;
+          const initialFields = data.invoice_fields || data.extracted_fields || {};
 
           setFields({
             vendor_name: initialFields.vendor_name || initialFields.company_name || "",
@@ -116,12 +105,22 @@ export default function DocumentReview() {
             due_date: initialFields.due_date || "",
             gross_amount: initialFields.gross_amount || "",
             subtotal: initialFields.subtotal || "",
+            discount: initialFields.discount || "",
             cgst_amount: initialFields.cgst_amount || "",
             sgst_amount: initialFields.sgst_amount || "",
             tax_amount: initialFields.tax_amount || "",
             total_amount: initialFields.total_amount || "",
             currency: initialFields.currency || "",
           });
+          setFormType(data.extracted_fields?.form_type || "");
+          setFormFields(
+            Array.isArray(data.extracted_fields?.fields)
+              ? data.extracted_fields.fields.map((p) => ({
+                  label: p.label || "",
+                  value: p.value || "",
+                }))
+              : []
+          );
           setHasUnsavedChanges(false);
         }
       } catch (err) {
@@ -150,18 +149,43 @@ export default function DocumentReview() {
     setHasUnsavedChanges(true);
   };
 
+  const handleFormFieldChange = (index, value) => {
+    setFormFields((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, value } : item))
+    );
+    setHasUnsavedChanges(true);
+  };
+
+  const _buildUpdatePayload = () => {
+    if (doc?.document_type === "Form") {
+      const updatedMap = {};
+      formFields.forEach((p) => {
+        if (p.label) updatedMap[p.label] = p.value || null;
+      });
+      return {
+        extracted_fields: {
+          ...(doc.extracted_fields || {}),
+          form_type: formType || null,
+          fields: formFields,
+          ...updatedMap,
+        },
+      };
+    }
+    return { invoice_fields: fields };
+  };
+
   const handleSaveOnly = async () => {
     if (!doc || saving) return;
     setSaving(true);
     setFeedback({ type: "", message: "" });
 
     try {
-      const updated = await updateDocument(doc.id, { invoice_fields: fields });
+      const updated = await updateDocument(doc.id, _buildUpdatePayload());
       const logs = await getAuditLog(doc.id).catch(() => []);
       setDoc(updated);
       setAuditLog(logs);
       setHasUnsavedChanges(false);
-      setFeedback({ type: "success", message: "Draft saved and recorded in audit log." });
+      setFeedback({ type: "success", message: "Changes saved, re-validated, and recorded in audit log." });
     } catch (err) {
       setFeedback({ type: "error", message: err.message || "Failed to save field modifications." });
     } finally {
@@ -175,7 +199,7 @@ export default function DocumentReview() {
     setFeedback({ type: "", message: "" });
 
     try {
-      await updateDocument(doc.id, { invoice_fields: fields });
+      await updateDocument(doc.id, _buildUpdatePayload());
       const updated = await verifyDocument(doc.id, true);
       const logs = await getAuditLog(doc.id).catch(() => []);
 
@@ -211,121 +235,23 @@ export default function DocumentReview() {
     }
   };
 
-  const handleRunLayoutLM = async () => {
-    if (!doc || runningModel) return;
-    setRunningModel(true);
+  const handleDelete = async () => {
+    if (!doc || deleting) return;
+    if (!window.confirm(`Delete "${doc.filename}" permanently from SQLite and storage?`)) {
+      return;
+    }
+    setDeleting(true);
     setFeedback({ type: "", message: "" });
-
     try {
-      const res = await runLayoutLMExtraction(doc.id);
-      const updated = await getDocument(doc.id);
-      setDoc(updated);
-
-      const newFields = res.fields || updated.layoutlm_fields || {};
-      setFields((prev) => ({
-        ...prev,
-        ...newFields,
-        vendor_name: newFields.vendor_name || newFields.company_name || prev.vendor_name,
-        customer_name: newFields.customer_name || prev.customer_name,
-        gst_number: newFields.gst_number || prev.gst_number,
-        customer_gst: newFields.customer_gst || newFields.buyer_gstin || prev.customer_gst,
-        invoice_number: newFields.invoice_number || prev.invoice_number,
-        invoice_date: newFields.invoice_date || prev.invoice_date,
-        due_date: newFields.due_date || prev.due_date,
-        gross_amount: newFields.gross_amount || prev.gross_amount,
-        subtotal: newFields.subtotal || prev.subtotal,
-        cgst_amount: newFields.cgst_amount || prev.cgst_amount,
-        sgst_amount: newFields.sgst_amount || prev.sgst_amount,
-        tax_amount: newFields.tax_amount || prev.tax_amount,
-        total_amount: newFields.total_amount || prev.total_amount,
-        currency: newFields.currency || prev.currency,
-      }));
-
-      setHasUnsavedChanges(true);
-      setFeedback({
-        type: "success",
-        message: "LayoutLMv3 extraction completed and loaded into review fields.",
-      });
+      await deleteDocument(doc.id);
+      navigate("/history");
     } catch (err) {
-      setFeedback({ type: "error", message: err.message || "LayoutLMv3 inference failed." });
-    } finally {
-      setRunningModel(false);
+      setFeedback({ type: "error", message: err.message || "Failed to delete document." });
+      setDeleting(false);
     }
   };
 
-  const handleSaveGroundTruth = async () => {
-    if (!doc || saving) return;
-    setSaving(true);
-    setFeedback({ type: "", message: "" });
-
-    try {
-      await saveGroundTruth(doc.id, fields);
-      setFeedback({
-        type: "success",
-        message: "Saved as Ground Truth for Model Performance benchmarks.",
-      });
-    } catch (err) {
-      setFeedback({ type: "error", message: err.message || "Failed to save ground truth." });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const confidenceMap = useMemo(() => {
-    if (!doc) return {};
-    return doc.layoutlm_confidence || {};
-  }, [doc]);
-
-  const comparisonList = useMemo(() => {
-    if (!doc) return [];
-
-    const baseline = doc.baseline_fields || doc.baseline_invoice_fields || doc.extracted_fields || {};
-    const layoutlm = doc.layoutlm_fields || {};
-
-    const fieldKeys = [
-      { key: "vendor_name", label: "Vendor Name" },
-      { key: "customer_name", label: "Customer Name" },
-      { key: "invoice_number", label: "Invoice Number" },
-      { key: "invoice_date", label: "Invoice Date" },
-      { key: "due_date", label: "Due Date" },
-      { key: "gst_number", label: "Vendor GSTIN" },
-      { key: "customer_gst", label: "Customer GSTIN" },
-      { key: "subtotal", label: "Subtotal" },
-      { key: "cgst_amount", label: "CGST" },
-      { key: "sgst_amount", label: "SGST" },
-      { key: "tax_amount", label: "Total Tax" },
-      { key: "total_amount", label: "Total Amount" },
-      { key: "currency", label: "Currency" },
-    ];
-
-    return fieldKeys.map(({ key, label }) => {
-      const bVal = baseline[key] || (key === "vendor_name" ? baseline.company_name : null) || null;
-      const lVal = layoutlm[key] || (key === "vendor_name" ? layoutlm.company_name : null) || null;
-
-      const normB = bVal ? String(bVal).trim().toLowerCase() : "";
-      const normL = lVal ? String(lVal).trim().toLowerCase() : "";
-
-      let status = "match";
-      if (!normB && !normL) {
-        status = "both_empty";
-      } else if (!normB && normL) {
-        status = "layoutlm_only";
-      } else if (normB && !normL) {
-        status = "baseline_only";
-      } else if (normB !== normL) {
-        status = "mismatch";
-      }
-
-      return {
-        key,
-        label,
-        baselineValue: bVal,
-        layoutlmValue: lVal,
-        status,
-        confidence: confidenceMap[key],
-      };
-    });
-  }, [doc, confidenceMap]);
+  const confidenceMap = useMemo(() => ({}), []);
 
   if (loading) {
     return (
@@ -390,13 +316,19 @@ export default function DocumentReview() {
 
   const isPdf = (doc.filename || "").toLowerCase().endsWith(".pdf");
   const fileUrl = getDocumentFileUrl(doc.id);
-  const isLayoutLM =
-    doc.extraction_method === "layoutlm" ||
-    Boolean(doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0);
+  const textSourceLabel =
+    doc.text_source === "pymupdf"
+      ? "PyMuPDF (Digital PDF)"
+      : doc.text_source === "easyocr"
+      ? "OpenCV + EasyOCR"
+      : doc.text_source === "pymupdf+easyocr"
+      ? "PyMuPDF + EasyOCR"
+      : "Rule-Based";
   const totalPages = doc.page_count ?? 1;
   const validationResults = doc.validation_results || null;
   const dateValidation = validationResults?.dates || {};
   const lineItems = Array.isArray(doc.line_items) ? doc.line_items : [];
+  const valStatus = validationResults?.status || (validationResults?.is_valid === false ? "Error" : "Pending");
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "18px", paddingBottom: "32px" }}>
@@ -474,24 +406,24 @@ export default function DocumentReview() {
 
           <button
             type="button"
-            onClick={handleRunLayoutLM}
-            disabled={runningModel}
+            onClick={handleDelete}
+            disabled={deleting}
             style={{
               padding: "7px 12px",
               fontSize: "12.5px",
               fontWeight: "600",
-              backgroundColor: runningModel ? "#EFEAF5" : "#EEE7F5",
-              color: runningModel ? "#6F6878" : "#40334F",
-              border: "1px solid #D8CBE6",
+              backgroundColor: "#FDF1F3",
+              color: "#B43C4E",
+              border: "1px solid #F4CCD2",
               borderRadius: "7px",
-              cursor: runningModel ? "not-allowed" : "pointer",
+              cursor: deleting ? "not-allowed" : "pointer",
               display: "inline-flex",
               alignItems: "center",
-              gap: "6px",
+              gap: "5px",
             }}
           >
-            {runningModel ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={14} />}
-            {runningModel ? "Running LayoutLMv3..." : "Run LayoutLMv3"}
+            <Trash2 size={14} />
+            {deleting ? "Deleting..." : "Delete"}
           </button>
 
           <button
@@ -509,7 +441,7 @@ export default function DocumentReview() {
               cursor: hasUnsavedChanges ? "pointer" : "default",
             }}
           >
-            {saving ? "Saving..." : "Save Draft"}
+            {saving ? "Saving..." : "Save Changes"}
           </button>
 
           {verified && (
@@ -785,10 +717,10 @@ export default function DocumentReview() {
               gap: "8px",
             }}
           >
-            <div style={{ display: "flex", gap: "6px" }}>
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
               {[
                 { key: "edit", label: "Extracted Fields" },
-                { key: "compare", label: "Method Comparison" },
+                { key: "text", label: "Extracted Text" },
                 { key: "audit", label: `Audit Log (${auditLog.length})` },
               ].map((t) => (
                 <button
@@ -810,74 +742,155 @@ export default function DocumentReview() {
               ))}
             </div>
 
-            <span
-              style={{
-                fontSize: "11.5px",
-                fontWeight: "600",
-                padding: "3px 9px",
-                borderRadius: "9999px",
-                backgroundColor: isLayoutLM ? "#EEE7F5" : "#F8F7FB",
-                color: isLayoutLM ? "#40334F" : "#6F6878",
-                border: `1px solid ${isLayoutLM ? "#D8CBE6" : "#EAE5EF"}`,
-              }}
-            >
-              {isLayoutLM ? "LayoutLMv3 Active" : "Baseline OCR Active"}
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <span
+                style={{
+                  fontSize: "11.5px",
+                  fontWeight: "600",
+                  padding: "3px 9px",
+                  borderRadius: "9999px",
+                  backgroundColor: "#EEE7F5",
+                  color: "#40334F",
+                  border: "1px solid #D8CBE6",
+                }}
+              >
+                {doc.document_type || "Unknown"}
+              </span>
+              <span
+                style={{
+                  fontSize: "11.5px",
+                  fontWeight: "600",
+                  padding: "3px 9px",
+                  borderRadius: "9999px",
+                  backgroundColor: "#F8F7FB",
+                  color: "#6F6878",
+                  border: "1px solid #EAE5EF",
+                }}
+              >
+                {textSourceLabel}
+              </span>
+              <span
+                style={{
+                  fontSize: "11.5px",
+                  fontWeight: "600",
+                  padding: "3px 9px",
+                  borderRadius: "9999px",
+                  backgroundColor:
+                    valStatus === "Valid"
+                      ? "#EEF7F3"
+                      : valStatus === "Warning"
+                      ? "#FDF7ED"
+                      : valStatus === "Error"
+                      ? "#FDF1F3"
+                      : "#F8F7FB",
+                  color:
+                    valStatus === "Valid"
+                      ? "#2E6F56"
+                      : valStatus === "Warning"
+                      ? "#9A5B13"
+                      : valStatus === "Error"
+                      ? "#B43C4E"
+                      : "#6F6878",
+                  border: `1px solid ${
+                    valStatus === "Valid"
+                      ? "#CBE3D7"
+                      : valStatus === "Warning"
+                      ? "#F2DCB8"
+                      : valStatus === "Error"
+                      ? "#F4CCD2"
+                      : "#EAE5EF"
+                  }`,
+                }}
+              >
+                Validation: {valStatus}
+              </span>
+            </div>
           </div>
 
           {activeTab === "edit" && (
             <div>
               <p style={{ color: "#6F6878", fontSize: "12.5px", margin: "0 0 16px" }}>
-                Review and edit extracted invoice fields below. All edits are logged in the audit trail.
+                Review and edit extracted fields below. Validation runs automatically on save without overwriting original values.
               </p>
 
-              <SectionBlock title="Vendor & Customer Details">
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                  <FieldInput label="Vendor Name" value={fields.vendor_name} onChange={(v) => handleFieldChange("vendor_name", v)} confidence={confidenceMap.vendor_name} />
-                  <FieldInput label="Customer Name" value={fields.customer_name} onChange={(v) => handleFieldChange("customer_name", v)} confidence={confidenceMap.customer_name} />
-                  <FieldInput label="Vendor GSTIN" value={fields.gst_number} onChange={(v) => handleFieldChange("gst_number", v)} confidence={confidenceMap.gst_number} />
-                  <FieldInput label="Customer GSTIN" value={fields.customer_gst} onChange={(v) => handleFieldChange("customer_gst", v)} confidence={confidenceMap.customer_gst} />
-                </div>
-              </SectionBlock>
+              {doc.document_type === "Form" ? (
+                <SectionBlock title="Form Fields">
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: "10px", marginBottom: "10px" }}>
+                    <FieldInput
+                      label="Form Type"
+                      value={formType}
+                      onChange={(v) => {
+                        setFormType(v);
+                        setHasUnsavedChanges(true);
+                      }}
+                    />
+                  </div>
+                  {formFields.length === 0 ? (
+                    <div
+                      style={{
+                        padding: "16px",
+                        textAlign: "center",
+                        backgroundColor: "#FCFBFE",
+                        borderRadius: "8px",
+                        border: "1px dashed #D8CBE6",
+                        color: "#6F6878",
+                        fontSize: "12px",
+                      }}
+                    >
+                      No structured form fields were extracted from this document.
+                    </div>
+                  ) : (
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px" }}>
+                      {formFields.map((pair, idx) => (
+                        <FieldInput
+                          key={`${pair.label}-${idx}`}
+                          label={pair.label}
+                          value={pair.value}
+                          onChange={(v) => handleFormFieldChange(idx, v)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </SectionBlock>
+              ) : (
+                <>
+                  <SectionBlock title="Vendor & Customer Details">
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                      <FieldInput label="Vendor Name" value={fields.vendor_name} onChange={(v) => handleFieldChange("vendor_name", v)} confidence={confidenceMap.vendor_name} />
+                      <FieldInput label="Customer Name" value={fields.customer_name} onChange={(v) => handleFieldChange("customer_name", v)} confidence={confidenceMap.customer_name} />
+                      <FieldInput label="Vendor GSTIN" value={fields.gst_number} onChange={(v) => handleFieldChange("gst_number", v)} confidence={confidenceMap.gst_number} />
+                      <FieldInput label="Customer GSTIN" value={fields.customer_gst} onChange={(v) => handleFieldChange("customer_gst", v)} confidence={confidenceMap.customer_gst} />
+                    </div>
+                  </SectionBlock>
 
-              <SectionBlock title="Invoice Information">
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "10px" }}>
-                  <FieldInput label="Invoice Number" value={fields.invoice_number} onChange={(v) => handleFieldChange("invoice_number", v)} confidence={confidenceMap.invoice_number} />
-                  <FieldInput label="Invoice Date" value={fields.invoice_date} onChange={(v) => handleFieldChange("invoice_date", v)} confidence={confidenceMap.invoice_date} dateMeta={dateValidation.invoice_date} />
-                  <FieldInput label="Due Date" value={fields.due_date} onChange={(v) => handleFieldChange("due_date", v)} confidence={confidenceMap.due_date} dateMeta={dateValidation.due_date} />
-                  <FieldInput label="Currency" value={fields.currency} onChange={(v) => handleFieldChange("currency", v)} confidence={confidenceMap.currency} />
-                </div>
-              </SectionBlock>
+                  <SectionBlock title="Invoice Information">
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "10px" }}>
+                      <FieldInput label="Invoice Number" value={fields.invoice_number} onChange={(v) => handleFieldChange("invoice_number", v)} confidence={confidenceMap.invoice_number} />
+                      <FieldInput label="Invoice Date" value={fields.invoice_date} onChange={(v) => handleFieldChange("invoice_date", v)} confidence={confidenceMap.invoice_date} dateMeta={dateValidation.invoice_date} />
+                      <FieldInput label="Due Date" value={fields.due_date} onChange={(v) => handleFieldChange("due_date", v)} confidence={confidenceMap.due_date} dateMeta={dateValidation.due_date} />
+                      <FieldInput label="Currency" value={fields.currency} onChange={(v) => handleFieldChange("currency", v)} confidence={confidenceMap.currency} />
+                    </div>
+                  </SectionBlock>
 
-              <SectionBlock title="Financial Breakdown">
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
-                  <FieldInput label="Subtotal" value={fields.subtotal} onChange={(v) => handleFieldChange("subtotal", v)} confidence={confidenceMap.subtotal} />
-                  <FieldInput label="CGST" value={fields.cgst_amount} onChange={(v) => handleFieldChange("cgst_amount", v)} confidence={confidenceMap.cgst_amount} />
-                  <FieldInput label="SGST" value={fields.sgst_amount} onChange={(v) => handleFieldChange("sgst_amount", v)} confidence={confidenceMap.sgst_amount} />
-                  <FieldInput label="Total Tax" value={fields.tax_amount} onChange={(v) => handleFieldChange("tax_amount", v)} confidence={confidenceMap.tax_amount} />
-                  <FieldInput label="Total Amount" value={fields.total_amount} onChange={(v) => handleFieldChange("total_amount", v)} confidence={confidenceMap.total_amount} isKeyTotal />
-                  <FieldInput label="Gross Amount" value={fields.gross_amount} onChange={(v) => handleFieldChange("gross_amount", v)} confidence={confidenceMap.gross_amount} />
-                </div>
-              </SectionBlock>
+                  <SectionBlock title="Financial Breakdown">
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+                      <FieldInput label="Subtotal" value={fields.subtotal} onChange={(v) => handleFieldChange("subtotal", v)} confidence={confidenceMap.subtotal} />
+                      <FieldInput label="Discount" value={fields.discount} onChange={(v) => handleFieldChange("discount", v)} confidence={confidenceMap.discount} />
+                      <FieldInput label="Total Tax" value={fields.tax_amount} onChange={(v) => handleFieldChange("tax_amount", v)} confidence={confidenceMap.tax_amount} />
+                      <FieldInput label="CGST" value={fields.cgst_amount} onChange={(v) => handleFieldChange("cgst_amount", v)} confidence={confidenceMap.cgst_amount} />
+                      <FieldInput label="SGST" value={fields.sgst_amount} onChange={(v) => handleFieldChange("sgst_amount", v)} confidence={confidenceMap.sgst_amount} />
+                      <FieldInput label="Total Amount" value={fields.total_amount} onChange={(v) => handleFieldChange("total_amount", v)} confidence={confidenceMap.total_amount} isKeyTotal />
+                    </div>
+                  </SectionBlock>
 
-              <FinancialValidationCard validationResults={validationResults} fields={fields} />
+                  <LineItemsTable lineItems={lineItems} currency={fields.currency && fields.currency !== "Not found" ? fields.currency : "₹"} />
+                </>
+              )}
 
-              <LineItemsTable lineItems={lineItems} currency={fields.currency || "₹"} />
-
-              <div
-                style={{
-                  padding: "10px 12px",
-                  backgroundColor: "#FCFBFE",
-                  borderRadius: "8px",
-                  border: "1px solid #EAE5EF",
-                  fontSize: "11.5px",
-                  color: "#6F6878",
-                  marginBottom: "16px",
-                }}
-              >
-                <strong style={{ color: "#30283A" }}>Note: </strong>
-                Confidence percentages reflect token prediction probability during inference; verify numbers against the preview.
-              </div>
+              <ValidationChecksPanel validationResults={validationResults} />
+              {doc.document_type !== "Form" && (
+                <FinancialValidationCard validationResults={validationResults} fields={fields} />
+              )}
 
               <div
                 style={{
@@ -892,19 +905,19 @@ export default function DocumentReview() {
               >
                 <button
                   type="button"
-                  onClick={handleSaveGroundTruth}
-                  disabled={saving}
+                  onClick={handleDelete}
+                  disabled={deleting}
                   style={{
                     padding: "8px 12px",
                     fontSize: "12px",
                     fontWeight: "600",
-                    backgroundColor: "#FFFFFF",
-                    color: "#30283A",
-                    border: "1px solid #EAE5EF",
+                    backgroundColor: "#FDF1F3",
+                    color: "#B43C4E",
+                    border: "1px solid #F4CCD2",
                     borderRadius: "7px",
                   }}
                 >
-                  Save as Benchmark Ground Truth
+                  {deleting ? "Deleting..." : "Delete Document"}
                 </button>
 
                 <div style={{ display: "flex", gap: "8px" }}>
@@ -946,111 +959,36 @@ export default function DocumentReview() {
             </div>
           )}
 
-          {activeTab === "compare" && (
+          {activeTab === "text" && (
             <div>
-              <div style={{ marginBottom: "12px" }}>
-                <h3 style={{ fontSize: "14px", fontWeight: "600", color: "#30283A", margin: "0 0 2px" }}>
-                  Extraction Method Comparison
-                </h3>
-                <p style={{ fontSize: "12px", color: "#6F6878", margin: 0 }}>
-                  Baseline OCR (O1) vs LayoutLMv3 Spatial Classifier (O2)
-                </p>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                <div>
+                  <h3 style={{ fontSize: "14px", fontWeight: "600", color: "#30283A", margin: "0 0 2px" }}>
+                    Extracted Raw Text
+                  </h3>
+                  <p style={{ fontSize: "12px", color: "#6F6878", margin: 0 }}>
+                    Source engine: {textSourceLabel} • {(doc.extracted_text || "").length} characters
+                  </p>
+                </div>
               </div>
-
-              <div className="table-responsive">
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
-                  <thead>
-                    <tr style={{ backgroundColor: "#FCFBFE", borderBottom: "1px solid #EAE5EF", color: "#6F6878" }}>
-                      <th style={{ padding: "9px 10px", fontWeight: "600" }}>Field</th>
-                      <th style={{ padding: "9px 10px", fontWeight: "600" }}>Baseline OCR</th>
-                      <th style={{ padding: "9px 10px", fontWeight: "600" }}>LayoutLMv3</th>
-                      <th style={{ padding: "9px 10px", fontWeight: "600" }}>Agreement</th>
-                      <th style={{ padding: "9px 10px", fontWeight: "600", textAlign: "right" }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {comparisonList.map((item) => {
-                      const isMatch = item.status === "match";
-                      const isMismatch = item.status === "mismatch";
-                      const isLayoutOnly = item.status === "layoutlm_only";
-
-                      return (
-                        <tr
-                          key={item.key}
-                          style={{
-                            borderBottom: "1px solid #EAE5EF",
-                            backgroundColor: isMismatch ? "#FDF1F3" : "transparent",
-                          }}
-                        >
-                          <td style={{ padding: "9px 10px", fontWeight: "600", color: "#30283A" }}>{item.label}</td>
-                          <td style={{ padding: "9px 10px", color: item.baselineValue ? "#30283A" : "#9B93A4" }}>
-                            {item.baselineValue || "—"}
-                          </td>
-                          <td style={{ padding: "9px 10px", fontWeight: "500", color: item.layoutlmValue ? "#40334F" : "#9B93A4" }}>
-                            {item.layoutlmValue || "—"}
-                          </td>
-                          <td style={{ padding: "9px 10px" }}>
-                            {isMatch ? (
-                              <span style={{ fontSize: "11px", fontWeight: "600", color: "#2E6F56", backgroundColor: "#EEF7F3", padding: "2px 7px", borderRadius: "9999px" }}>
-                                Match
-                              </span>
-                            ) : isMismatch ? (
-                              <span style={{ fontSize: "11px", fontWeight: "600", color: "#B43C4E", backgroundColor: "#FDF1F3", padding: "2px 7px", borderRadius: "9999px" }}>
-                                Mismatch
-                              </span>
-                            ) : isLayoutOnly ? (
-                              <span style={{ fontSize: "11px", fontWeight: "600", color: "#40334F", backgroundColor: "#EEE7F5", padding: "2px 7px", borderRadius: "9999px" }}>
-                                LayoutLM Only
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: "11px", color: "#9B93A4" }}>Empty</span>
-                            )}
-                          </td>
-                          <td style={{ padding: "9px 10px", textAlign: "right", whiteSpace: "nowrap" }}>
-                            {item.layoutlmValue && (
-                              <button
-                                type="button"
-                                onClick={() => handleFieldChange(item.key, item.layoutlmValue)}
-                                style={{
-                                  padding: "3px 8px",
-                                  fontSize: "11px",
-                                  fontWeight: "600",
-                                  backgroundColor: "#EEE7F5",
-                                  color: "#40334F",
-                                  border: "1px solid #D8CBE6",
-                                  borderRadius: "5px",
-                                }}
-                              >
-                                Use Value
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              <div
+              <pre
                 style={{
-                  marginTop: "16px",
-                  padding: "12px 14px",
+                  margin: 0,
+                  padding: "14px",
                   backgroundColor: "#FCFBFE",
-                  borderRadius: "8px",
                   border: "1px solid #EAE5EF",
+                  borderRadius: "8px",
+                  fontFamily: "var(--font-mono)",
                   fontSize: "12px",
-                  color: "#6F6878",
+                  lineHeight: 1.55,
+                  color: "#30283A",
+                  whiteSpace: "pre-wrap",
+                  maxHeight: "520px",
+                  overflowY: "auto",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: "600", color: "#30283A", marginBottom: "4px" }}>
-                  <Table2 size={14} color="#967BAF" />
-                  <span>Line-Item Table Extraction</span>
-                </div>
-                <p style={{ margin: 0 }}>
-                  Structured line-item extraction is handled by LayoutLMv3 ({lineItems.length} row{lineItems.length === 1 ? "" : "s"} detected).
-                </p>
-              </div>
+                {doc.extracted_text || "No text extracted from this document."}
+              </pre>
             </div>
           )}
 
@@ -1261,11 +1199,86 @@ function FieldInput({ label, value, onChange, confidence, isKeyTotal = false, da
   );
 }
 
+function ValidationChecksPanel({ validationResults }) {
+  const checks = Array.isArray(validationResults?.checks) ? validationResults.checks : [];
+  if (checks.length === 0) return null;
+
+  return (
+    <div
+      style={{
+        backgroundColor: "#FCFBFE",
+        borderRadius: "8px",
+        border: "1px solid #EAE5EF",
+        padding: "14px 16px",
+        marginBottom: "18px",
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px", gap: "8px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <ShieldCheck size={16} color="#967BAF" />
+          <h4 style={{ fontSize: "13px", fontWeight: "600", color: "#30283A", margin: 0 }}>
+            Rule-Based Validation Results
+          </h4>
+        </div>
+        <span style={{ fontSize: "11px", color: "#6F6878" }}>
+          {validationResults?.summary?.passed || 0} valid • {validationResults?.summary?.warnings || 0} warning • {validationResults?.summary?.errors || 0} error
+        </span>
+      </div>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        {checks.map((c, idx) => {
+          const isValid = c.status === "Valid";
+          const isWarning = c.status === "Warning";
+          const bg = isValid ? "#EEF7F3" : isWarning ? "#FDF7ED" : "#FDF1F3";
+          const border = isValid ? "#CBE3D7" : isWarning ? "#F2DCB8" : "#F4CCD2";
+          const color = isValid ? "#2E6F56" : isWarning ? "#9A5B13" : "#B43C4E";
+
+          return (
+            <div
+              key={`${c.rule}-${idx}`}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+                gap: "10px",
+                padding: "8px 10px",
+                backgroundColor: "#FFFFFF",
+                borderRadius: "6px",
+                border: `1px solid ${border}`,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: "12px", fontWeight: "600", color: "#30283A" }}>{c.label}</div>
+                <div style={{ fontSize: "11.5px", color: "#6F6878", marginTop: "2px" }}>{c.message}</div>
+              </div>
+              <span
+                style={{
+                  fontSize: "10.5px",
+                  fontWeight: "600",
+                  padding: "2px 8px",
+                  borderRadius: "9999px",
+                  backgroundColor: bg,
+                  color,
+                  border: `1px solid ${border}`,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {c.status}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function FinancialValidationCard({ validationResults, fields }) {
   const fin =
+    validationResults?.financial ||
     validationResults?.financials ||
     (validationResults?.calculated_total !== undefined ? validationResults : null);
-  const currency = fields?.currency || "₹";
+  const currency = fields?.currency && fields.currency !== "Not found" ? fields.currency : "₹";
 
   const subtotal =
     fin?.subtotal != null
@@ -1439,7 +1452,7 @@ function LineItemsTable({ lineItems = [], currency = "₹" }) {
             fontSize: "12px",
           }}
         >
-          No structured line items detected. Run LayoutLMv3 if this invoice contains an item table.
+          No structured line items detected in this invoice.
         </div>
       ) : (
         <div className="table-responsive" style={{ borderRadius: "8px", border: "1px solid #EAE5EF" }}>

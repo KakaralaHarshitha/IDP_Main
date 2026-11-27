@@ -118,53 +118,8 @@ export async function getStats() {
 }
 
 /**
- * Retrieve evaluation metrics (Accuracy, Precision, Recall, F1 against ground truth).
- */
-export async function getEvaluation() {
-  return request("/evaluation");
-}
-
-/**
- * Ask a natural language question about an uploaded document (O3).
- */
-export async function askQuestion(id, question) {
-  return request(`/documents/${id}/qa`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
-  });
-}
-
-/**
- * Run advanced LayoutLMv3 layout-aware key-field extraction (O2).
- */
-export async function runLayoutLMExtraction(id) {
-  return request(`/documents/${id}/extract/layoutlm`, {
-    method: "POST",
-  });
-}
-
-/**
  * Get human-in-the-loop audit trail history for a document.
  */
 export async function getAuditLog(id) {
   return request(`/documents/${id}/audit-log`);
-}
-
-/**
- * Check LayoutLMv3 and Document QA model availability status.
- */
-export async function getModelStatus() {
-  return request("/models/status");
-}
-
-/**
- * Pre-load deep learning models into memory.
- */
-export async function loadModels(model = "all") {
-  return request("/models/load", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model }),
-  });
 }

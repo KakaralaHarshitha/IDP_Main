@@ -149,7 +149,7 @@ def row_to_document(row, include_text=True):
         "invoice_fields": invoice_fields,
         "layoutlm_fields": layoutlm_fields,
         "layoutlm_confidence": layoutlm_confidence,
-        "extraction_method": extraction_method,
+        "extraction_method": extraction_method or "rule_based",
         "line_items": line_items,
         "validation_results": validation_results,
         "confidence_score": row["confidence_score"],
@@ -163,7 +163,7 @@ def row_to_document(row, include_text=True):
         "pages_processed": row["pages_processed"],
         "text_source": row["text_source"],
         "message": row["message"],
-        "ai_model": "LayoutLMv3" if extraction_method == "layoutlm" else None,
+        "ai_model": None,
     }
 
     if include_text:
@@ -184,9 +184,10 @@ def insert_document(record):
                 processing_status, extracted_fields, invoice_fields,
                 ocr_text, confidence_score, confidence_method,
                 verified, verified_at, processing_error, ground_truth,
-                page_count, pages_processed, text_source, message
+                page_count, pages_processed, text_source, message,
+                extraction_method, line_items, validation_results
             ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
             """,
             (
@@ -213,6 +214,13 @@ def insert_document(record):
                 record.get("pages_processed"),
                 record.get("text_source"),
                 record.get("message"),
+                record.get("extraction_method") or "rule_based",
+                json.dumps(record["line_items"])
+                if record.get("line_items") is not None
+                else None,
+                json.dumps(record["validation_results"])
+                if record.get("validation_results") is not None
+                else None,
             ),
         )
 
@@ -299,25 +307,52 @@ def list_documents(
     }
 
 
-def update_fields(document_id, invoice_fields, extracted_fields, confidence_score):
+def update_fields(
+    document_id,
+    invoice_fields,
+    extracted_fields,
+    confidence_score,
+    validation_results=None,
+):
     with _connect() as connection:
-        cursor = connection.execute(
-            """
-            UPDATE documents
-            SET invoice_fields = ?,
-                extracted_fields = ?,
-                confidence_score = ?,
-                verified = 0,
-                verified_at = NULL
-            WHERE id = ?
-            """,
-            (
-                json.dumps(invoice_fields),
-                json.dumps(extracted_fields),
-                confidence_score,
-                document_id,
-            ),
-        )
+        if validation_results is not None:
+            cursor = connection.execute(
+                """
+                UPDATE documents
+                SET invoice_fields = ?,
+                    extracted_fields = ?,
+                    confidence_score = ?,
+                    validation_results = ?,
+                    verified = 0,
+                    verified_at = NULL
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(invoice_fields),
+                    json.dumps(extracted_fields),
+                    confidence_score,
+                    json.dumps(validation_results),
+                    document_id,
+                ),
+            )
+        else:
+            cursor = connection.execute(
+                """
+                UPDATE documents
+                SET invoice_fields = ?,
+                    extracted_fields = ?,
+                    confidence_score = ?,
+                    verified = 0,
+                    verified_at = NULL
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(invoice_fields),
+                    json.dumps(extracted_fields),
+                    confidence_score,
+                    document_id,
+                ),
+            )
         return cursor.rowcount > 0
 
 
@@ -356,6 +391,10 @@ def delete_document(document_id):
         if row is None:
             return None
         connection.execute(
+            "DELETE FROM audit_log WHERE document_id = ?",
+            (document_id,),
+        )
+        connection.execute(
             "DELETE FROM documents WHERE id = ?",
             (document_id,),
         )
@@ -385,6 +424,32 @@ def dashboard_stats():
             GROUP BY document_type
             """
         ).fetchall()
+        source_rows = connection.execute(
+            """
+            SELECT COALESCE(text_source, 'none') AS text_source,
+                   COUNT(*) AS count
+            FROM documents
+            GROUP BY text_source
+            """
+        ).fetchall()
+        val_rows = connection.execute(
+            """
+            SELECT validation_results FROM documents
+            """
+        ).fetchall()
+        activity_rows = connection.execute(
+            """
+            SELECT SUBSTR(uploaded_at, 1, 10) AS upload_date,
+                   COUNT(*) AS total_count,
+                   SUM(CASE WHEN processing_status = 'processed' THEN 1 ELSE 0 END) AS processed_count,
+                   SUM(CASE WHEN processing_status = 'failed' THEN 1 ELSE 0 END) AS failed_count
+            FROM documents
+            WHERE uploaded_at IS NOT NULL
+            GROUP BY SUBSTR(uploaded_at, 1, 10)
+            ORDER BY upload_date DESC
+            LIMIT 14
+            """
+        ).fetchall()
         average = connection.execute(
             """
             SELECT AVG(confidence_score) AS average
@@ -392,6 +457,16 @@ def dashboard_stats():
             WHERE confidence_score IS NOT NULL
             """
         ).fetchone()["average"]
+
+    by_validation_status = {"Valid": 0, "Warning": 0, "Error": 0, "Pending": 0}
+    for row in val_rows:
+        parsed = _loads(row["validation_results"], None)
+        if isinstance(parsed, dict) and parsed.get("status") in by_validation_status:
+            by_validation_status[parsed["status"]] += 1
+        elif isinstance(parsed, dict) and "is_valid" in parsed:
+            by_validation_status["Valid" if parsed["is_valid"] else "Error"] += 1
+        else:
+            by_validation_status["Pending"] += 1
 
     return {
         "total_documents": total,
@@ -403,6 +478,19 @@ def dashboard_stats():
         "by_type": {
             row["document_type"]: row["count"] for row in type_rows
         },
+        "by_text_source": {
+            row["text_source"]: row["count"] for row in source_rows
+        },
+        "by_validation_status": by_validation_status,
+        "recent_activity": [
+            {
+                "date": row["upload_date"],
+                "total": row["total_count"],
+                "processed": row["processed_count"] or 0,
+                "failed": row["failed_count"] or 0,
+            }
+            for row in reversed(activity_rows)
+        ],
         "average_heuristic_coverage": (
             round(average, 2) if average is not None else None
         ),

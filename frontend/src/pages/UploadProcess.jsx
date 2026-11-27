@@ -11,7 +11,7 @@ import {
   Loader2,
   ArrowRight,
 } from "lucide-react";
-import { uploadDocument } from "../services/api";
+import { getDocuments, uploadDocument } from "../services/api";
 
 const MAX_UPLOAD_MB = 20;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
@@ -35,6 +35,8 @@ export default function UploadProcess() {
   const [uploadStage, setUploadStage] = useState("idle");
   const [result, setResult] = useState(null);
   const [apiError, setApiError] = useState("");
+  const [duplicateNotice, setDuplicateNotice] = useState("");
+  const lastSubmittedRef = useRef("");
 
   const validateFile = (selectedFile) => {
     if (!selectedFile) return "No file selected.";
@@ -55,11 +57,13 @@ export default function UploadProcess() {
     return null;
   };
 
-  const handleSelectFile = (selectedFile) => {
+  const handleSelectFile = async (selectedFile) => {
     setValidationError("");
     setApiError("");
+    setDuplicateNotice("");
     setResult(null);
     setUploadStage("idle");
+    lastSubmittedRef.current = "";
 
     if (!selectedFile) {
       setFile(null);
@@ -73,6 +77,19 @@ export default function UploadProcess() {
       if (fileInputRef.current) fileInputRef.current.value = "";
     } else {
       setFile(selectedFile);
+      try {
+        const res = await getDocuments({ q: selectedFile.name, limit: 20 });
+        const exact = (res?.documents || []).some(
+          (d) => (d.filename || "").toLowerCase() === selectedFile.name.toLowerCase()
+        );
+        if (exact) {
+          setDuplicateNotice(
+            `A document named "${selectedFile.name}" already exists in history. Uploading again will create a separate record.`
+          );
+        }
+      } catch {
+        // Non-blocking duplicate pre-check
+      }
     }
   };
 
@@ -112,8 +129,10 @@ export default function UploadProcess() {
     setFile(null);
     setValidationError("");
     setApiError("");
+    setDuplicateNotice("");
     setResult(null);
     setUploadStage("idle");
+    lastSubmittedRef.current = "";
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
@@ -121,6 +140,11 @@ export default function UploadProcess() {
 
   const handleUpload = async () => {
     if (!file || isUploading) return;
+    const signature = `${file.name}:${file.size}:${file.lastModified}`;
+    if (uploadStage === "completed" && lastSubmittedRef.current === signature) {
+      setApiError("This file was already uploaded in the current session. Click 'Upload Another' to process a new document.");
+      return;
+    }
 
     const errorMsg = validateFile(file);
     if (errorMsg) {
@@ -135,6 +159,7 @@ export default function UploadProcess() {
 
     try {
       const data = await uploadDocument(file);
+      lastSubmittedRef.current = signature;
       setResult(data);
       setUploadStage("completed");
     } catch (err) {
@@ -320,6 +345,26 @@ export default function UploadProcess() {
             </div>
           )}
 
+          {duplicateNotice && !validationError && (
+            <div
+              style={{
+                marginTop: "14px",
+                padding: "11px 14px",
+                backgroundColor: "#FDF7ED",
+                border: "1px solid #F2DCB8",
+                borderRadius: "8px",
+                color: "#9A5B13",
+                fontSize: "13px",
+                display: "flex",
+                alignItems: "flex-start",
+                gap: "8px",
+              }}
+            >
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: "2px" }} />
+              <span>{duplicateNotice}</span>
+            </div>
+          )}
+
           {file && (
             <div
               style={{
@@ -493,13 +538,13 @@ export default function UploadProcess() {
 
               <WorkflowStage
                 number="02"
-                title="Hybrid Text & OCR Extraction"
+                title="PyMuPDF / OpenCV + EasyOCR"
                 description={
                   uploadStage === "completed"
-                    ? `Extracted via ${result?.text_source || "OCR"} (${result?.pages_processed ?? 1} page${(result?.pages_processed ?? 1) > 1 ? "s" : ""})`
+                    ? `Extracted via ${result?.text_source === "pymupdf" ? "PyMuPDF (Digital PDF)" : result?.text_source === "easyocr" ? "OpenCV + EasyOCR" : result?.text_source || "OCR"} (${result?.pages_processed ?? 1} page${(result?.pages_processed ?? 1) > 1 ? "s" : ""})`
                     : uploadStage === "uploading"
-                    ? "Running PyMuPDF and Tesseract OCR..."
-                    : "PyMuPDF text layer with Tesseract OCR fallback"
+                    ? "Extracting text with PyMuPDF or OpenCV + EasyOCR..."
+                    : "Digital PDFs use PyMuPDF; scanned PDFs & images use OpenCV + EasyOCR"
                 }
                 status={
                   uploadStage === "completed"
@@ -512,13 +557,13 @@ export default function UploadProcess() {
 
               <WorkflowStage
                 number="03"
-                title="Classification & Baseline Extraction"
+                title="Keyword Classification & Regex"
                 description={
                   uploadStage === "completed"
-                    ? `Classified as ${result?.document_type || "Invoice"} (${result?.coverage_score ?? result?.confidence_score ?? 0}% score)`
+                    ? `Classified as ${result?.document_type || "Unknown"} (${result?.coverage_score ?? result?.confidence_score ?? 0}% field coverage)`
                     : uploadStage === "uploading"
-                    ? "Detecting document type and canonical fields..."
-                    : "Document type detection and regex baseline parsing"
+                    ? "Classifying document type and extracting fields..."
+                    : "Classifies Invoice / Form / Unknown and parses fields via regex"
                 }
                 status={
                   uploadStage === "completed"
@@ -531,11 +576,11 @@ export default function UploadProcess() {
 
               <WorkflowStage
                 number="04"
-                title="Ready for Verification & LayoutLMv3"
+                title="Rule Validation & SQLite Storage"
                 description={
                   uploadStage === "completed"
-                    ? "Persisted to SQLite and ready for human review"
-                    : "Available for spatial token extraction and Q&A"
+                    ? `Validation: ${result?.validation_results?.status || "Pending"} • Saved to SQLite for review`
+                    : "Runs financial & date rules, stores record in SQLite"
                 }
                 status={uploadStage === "completed" ? "confirmed" : "pending"}
               />
@@ -627,8 +672,8 @@ export default function UploadProcess() {
             <MetaChip label="Engine" value={result.text_source || "OCR"} />
             <MetaChip label="Pages" value={`${result.pages_processed ?? 1} / ${result.page_count ?? 1}`} />
             <MetaChip
-              label="Initial Score"
-              value={`${result.coverage_score ?? result.confidence_score ?? 0}%`}
+              label="Validation Status"
+              value={result.validation_results?.status || `${result.coverage_score ?? result.confidence_score ?? 0}%`}
               accent
             />
           </div>
@@ -637,40 +682,76 @@ export default function UploadProcess() {
             <h4 style={{ fontSize: "13px", fontWeight: "600", color: "#30283A", margin: "0 0 10px" }}>
               Extracted Fields Preview
             </h4>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-                gap: "10px",
-              }}
-            >
-              <ExtractedFieldCard
-                label="Vendor"
-                value={result.invoice_fields?.vendor_name || result.invoice_fields?.company_name}
-              />
-              <ExtractedFieldCard
-                label="Invoice Number"
-                value={result.invoice_fields?.invoice_number}
-              />
-              <ExtractedFieldCard
-                label="Invoice Date"
-                value={result.invoice_fields?.invoice_date}
-              />
-              <ExtractedFieldCard
-                label="Tax ID / GSTIN"
-                value={result.invoice_fields?.gst_number}
-              />
-              <ExtractedFieldCard
-                label="Total Amount"
-                value={
-                  result.invoice_fields?.total_amount
-                    ? `${result.invoice_fields?.currency || "₹"} ${result.invoice_fields?.total_amount}`
-                    : result.invoice_fields?.subtotal
-                    ? `${result.invoice_fields?.currency || "₹"} ${result.invoice_fields?.subtotal}`
-                    : null
-                }
-              />
-            </div>
+            {result.document_type === "Form" ? (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                  gap: "10px",
+                }}
+              >
+                <ExtractedFieldCard
+                  label="Form Type"
+                  value={result.extracted_fields?.form_type}
+                />
+                {(result.extracted_fields?.fields || []).slice(0, 7).map((pair, i) => (
+                  <ExtractedFieldCard
+                    key={i}
+                    label={pair.label}
+                    value={pair.value}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                  gap: "10px",
+                }}
+              >
+                <ExtractedFieldCard
+                  label="Vendor"
+                  value={result.invoice_fields?.vendor_name || result.invoice_fields?.company_name}
+                />
+                <ExtractedFieldCard
+                  label="Customer"
+                  value={result.invoice_fields?.customer_name}
+                />
+                <ExtractedFieldCard
+                  label="Invoice Number"
+                  value={result.invoice_fields?.invoice_number}
+                />
+                <ExtractedFieldCard
+                  label="Invoice Date"
+                  value={result.invoice_fields?.invoice_date}
+                />
+                <ExtractedFieldCard
+                  label="Due Date"
+                  value={result.invoice_fields?.due_date}
+                />
+                <ExtractedFieldCard
+                  label="Subtotal"
+                  value={result.invoice_fields?.subtotal}
+                />
+                <ExtractedFieldCard
+                  label="Tax Amount"
+                  value={result.invoice_fields?.tax_amount}
+                />
+                <ExtractedFieldCard
+                  label="Discount"
+                  value={result.invoice_fields?.discount}
+                />
+                <ExtractedFieldCard
+                  label="Total Amount"
+                  value={
+                    result.invoice_fields?.total_amount && result.invoice_fields.total_amount !== "Not found"
+                      ? `${result.invoice_fields?.currency && result.invoice_fields.currency !== "Not found" ? result.invoice_fields.currency + " " : ""}${result.invoice_fields.total_amount}`
+                      : null
+                  }
+                />
+              </div>
+            )}
           </div>
 
           <div
@@ -705,22 +786,6 @@ export default function UploadProcess() {
             </button>
 
             <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                onClick={() => navigate("/qa")}
-                style={{
-                  padding: "8px 14px",
-                  backgroundColor: "#FFFFFF",
-                  color: "#967BAF",
-                  border: "1px solid #D8CBE6",
-                  borderRadius: "7px",
-                  fontWeight: "600",
-                  fontSize: "13px",
-                }}
-              >
-                Ask Document Assistant
-              </button>
-
               <button
                 type="button"
                 onClick={() => navigate(`/review/${result.id}`)}

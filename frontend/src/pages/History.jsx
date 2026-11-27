@@ -133,17 +133,14 @@ export default function History() {
 
   const filteredDocuments = useMemo(() => {
     let result = documents.filter((doc) => {
-      const isLayoutLM =
-        doc.extraction_method === "layoutlm" ||
-        Boolean(doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0);
+      const activeFields = doc.invoice_fields || doc.extracted_fields || {};
+      const src = (doc.text_source || "").toLowerCase();
 
-      const activeFields =
-        isLayoutLM && doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0
-          ? doc.layoutlm_fields
-          : doc.invoice_fields || doc.extracted_fields || {};
-
-      if (methodFilter === "layoutlm" && !isLayoutLM) return false;
-      if (methodFilter === "baseline" && isLayoutLM) return false;
+      if (methodFilter === "pymupdf" && !src.includes("pymupdf")) return false;
+      if (methodFilter === "easyocr" && !src.includes("easyocr")) return false;
+      if (methodFilter === "Invoice" && doc.document_type !== "Invoice") return false;
+      if (methodFilter === "Form" && doc.document_type !== "Form") return false;
+      if (methodFilter === "Unknown" && doc.document_type && doc.document_type !== "Unknown") return false;
 
       if (statusFilter === "processed" && doc.processing_status !== "processed") return false;
       if (statusFilter === "failed" && doc.processing_status !== "failed") return false;
@@ -155,7 +152,7 @@ export default function History() {
         const q = searchQuery.toLowerCase().trim();
         const filename = (doc.filename || "").toLowerCase();
         const docType = (doc.document_type || "").toLowerCase();
-        const vendor = (activeFields.vendor_name || activeFields.company_name || "").toLowerCase();
+        const vendor = (activeFields.vendor_name || activeFields.company_name || doc.extracted_fields?.form_type || "").toLowerCase();
         const customer = (activeFields.customer_name || "").toLowerCase();
         const invNum = (activeFields.invoice_number || "").toLowerCase();
         const gstin = (
@@ -189,10 +186,7 @@ export default function History() {
       }
       if (sortBy === "amount_desc" || sortBy === "amount_asc") {
         const getAmt = (d) => {
-          const isLLM =
-            d.extraction_method === "layoutlm" ||
-            Boolean(d.layoutlm_fields && Object.keys(d.layoutlm_fields).length > 0);
-          const f = isLLM && d.layoutlm_fields ? d.layoutlm_fields : d.invoice_fields || d.extracted_fields || {};
+          const f = d.invoice_fields || d.extracted_fields || {};
           const val = f.total_amount || f.subtotal || 0;
           const num = typeof val === "string" ? parseFloat(val.replace(/[^0-9.-]/g, "")) : Number(val);
           return isNaN(num) ? 0 : num;
@@ -231,11 +225,8 @@ export default function History() {
   const totalBackendDocs = stats?.total_documents ?? documents.length;
   const verifiedCount = stats?.verified ?? documents.filter((d) => d.verified).length;
   const pendingCount = stats?.unverified ?? documents.filter((d) => !d.verified).length;
-  const layoutlmCount = documents.filter(
-    (d) =>
-      d.extraction_method === "layoutlm" ||
-      Boolean(d.layoutlm_fields && Object.keys(d.layoutlm_fields).length > 0)
-  ).length;
+  const invoiceCount =
+    stats?.by_type?.Invoice ?? documents.filter((d) => d.document_type === "Invoice").length;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px", paddingBottom: "32px" }}>
@@ -251,7 +242,7 @@ export default function History() {
       >
         <div>
           <h2 style={{ fontSize: "20px", fontWeight: "600", color: "#30283A", margin: "0 0 4px" }}>
-            Document Archive
+            Document History
           </h2>
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
             <p style={{ color: "#6F6878", fontSize: "13.5px", margin: 0 }}>
@@ -394,12 +385,12 @@ export default function History() {
           onClick={() => setVerificationFilter(verificationFilter === "pending" ? "all" : "pending")}
         />
         <MetricCard
-          title="LayoutLMv3 Extracted"
-          value={layoutlmCount}
-          subtitle="Spatial transformer runs"
-          active={methodFilter === "layoutlm"}
-          badge="O2 Model"
-          onClick={() => setMethodFilter(methodFilter === "layoutlm" ? "all" : "layoutlm")}
+          title="Invoices Classified"
+          value={invoiceCount}
+          subtitle="Keyword-matched invoices"
+          active={methodFilter === "Invoice"}
+          badge="Category"
+          onClick={() => setMethodFilter(methodFilter === "Invoice" ? "all" : "Invoice")}
         />
       </div>
 
@@ -467,10 +458,13 @@ export default function History() {
           </div>
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-            <select value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)} aria-label="Filter by extraction method" style={selectStyle}>
-              <option value="all">All Methods</option>
-              <option value="layoutlm">LayoutLMv3</option>
-              <option value="baseline">Baseline OCR</option>
+            <select value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)} aria-label="Filter by source or category" style={selectStyle}>
+              <option value="all">All Categories & Sources</option>
+              <option value="Invoice">Category: Invoice</option>
+              <option value="Form">Category: Form</option>
+              <option value="Unknown">Category: Unknown</option>
+              <option value="pymupdf">Source: PyMuPDF</option>
+              <option value="easyocr">Source: EasyOCR</option>
             </select>
 
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by processing status" style={selectStyle}>
@@ -550,9 +544,14 @@ export default function History() {
               onClick={() => setVerificationFilter(verificationFilter === "verified" ? "all" : "verified")}
             />
             <FilterChip
-              label="LayoutLMv3"
-              active={methodFilter === "layoutlm"}
-              onClick={() => setMethodFilter(methodFilter === "layoutlm" ? "all" : "layoutlm")}
+              label="Invoices"
+              active={methodFilter === "Invoice"}
+              onClick={() => setMethodFilter(methodFilter === "Invoice" ? "all" : "Invoice")}
+            />
+            <FilterChip
+              label="Forms"
+              active={methodFilter === "Form"}
+              onClick={() => setMethodFilter(methodFilter === "Form" ? "all" : "Form")}
             />
           </div>
         </div>
@@ -600,17 +599,27 @@ export default function History() {
               </thead>
               <tbody>
                 {filteredDocuments.map((doc) => {
-                  const isLayoutLM =
-                    doc.extraction_method === "layoutlm" ||
-                    Boolean(doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0);
+                  const activeFields = doc.invoice_fields || doc.extracted_fields || {};
+                  const sourceLabel =
+                    doc.text_source === "pymupdf"
+                      ? "PyMuPDF"
+                      : doc.text_source === "easyocr"
+                      ? "EasyOCR"
+                      : doc.text_source === "pymupdf+easyocr"
+                      ? "PyMuPDF + EasyOCR"
+                      : "Rule-Based";
 
-                  const activeFields =
-                    isLayoutLM && doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0
-                      ? doc.layoutlm_fields
-                      : doc.invoice_fields || doc.extracted_fields || {};
-
-                  const vendorName = activeFields.vendor_name || activeFields.company_name || null;
-                  const invoiceNumber = activeFields.invoice_number || null;
+                  const vendorName =
+                    activeFields.vendor_name ||
+                    activeFields.company_name ||
+                    doc.extracted_fields?.form_type ||
+                    null;
+                  const invoiceNumber =
+                    doc.document_type === "Form"
+                      ? doc.extracted_fields?.["Application Number"] || "Form"
+                      : activeFields.invoice_number && activeFields.invoice_number !== "Not found"
+                      ? activeFields.invoice_number
+                      : null;
                   const rawAmount = activeFields.total_amount || activeFields.subtotal || null;
                   const currency =
                     activeFields.currency && activeFields.currency !== "Not found"
@@ -692,14 +701,14 @@ export default function History() {
                           style={{
                             padding: "3px 9px",
                             borderRadius: "9999px",
-                            backgroundColor: isLayoutLM ? "#EEE7F5" : "#F8F7FB",
-                            color: isLayoutLM ? "#40334F" : "#6F6878",
-                            border: `1px solid ${isLayoutLM ? "#D8CBE6" : "#EAE5EF"}`,
+                            backgroundColor: doc.text_source === "pymupdf" ? "#EEE7F5" : "#F8F7FB",
+                            color: doc.text_source === "pymupdf" ? "#40334F" : "#6F6878",
+                            border: `1px solid ${doc.text_source === "pymupdf" ? "#D8CBE6" : "#EAE5EF"}`,
                             fontWeight: "600",
                             fontSize: "11.5px",
                           }}
                         >
-                          {isLayoutLM ? "LayoutLMv3" : "Baseline OCR"}
+                          {sourceLabel}
                         </span>
                       </td>
 
@@ -982,14 +991,15 @@ function EmptyState({ hasFilters, totalDocs, onClearFilters }) {
 function DocumentDetailsModal({ doc, onClose, onExport, onDelete, copiedKey, onCopy }) {
   const [activeTab, setActiveTab] = useState("fields");
 
-  const isLayoutLM =
-    doc.extraction_method === "layoutlm" ||
-    Boolean(doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0);
-
-  const activeFields =
-    isLayoutLM && doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0
-      ? doc.layoutlm_fields
-      : doc.invoice_fields || doc.extracted_fields || {};
+  const activeFields = doc.invoice_fields || doc.extracted_fields || {};
+  const sourceLabel =
+    doc.text_source === "pymupdf"
+      ? "PyMuPDF"
+      : doc.text_source === "easyocr"
+      ? "OpenCV + EasyOCR"
+      : doc.text_source === "pymupdf+easyocr"
+      ? "PyMuPDF + EasyOCR"
+      : "Rule-Based";
 
   const fileUrl = getDocumentFileUrl(doc.id);
 
@@ -1208,9 +1218,9 @@ function DocumentDetailsModal({ doc, onClose, onExport, onDelete, copiedKey, onC
             }}
           >
             <div>
-              <span style={{ fontSize: "11px", color: "#6F6878", display: "block" }}>Method</span>
+              <span style={{ fontSize: "11px", color: "#6F6878", display: "block" }}>Source Engine</span>
               <strong style={{ fontSize: "13px", color: "#30283A" }}>
-                {isLayoutLM ? "LayoutLMv3" : "Baseline OCR"}
+                {sourceLabel}
               </strong>
             </div>
             <div>

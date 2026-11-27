@@ -5,8 +5,6 @@ import {
   Upload,
   FileCheck2,
   Archive,
-  BarChart3,
-  MessageSquareText,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -21,15 +19,8 @@ const NAV_ITEMS = [
     items: [
       { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
       { to: "/upload", label: "Document Intake", icon: Upload },
-      { to: "/review", label: "Verification", icon: FileCheck2 },
-      { to: "/history", label: "Document Archive", icon: Archive },
-    ],
-  },
-  {
-    category: "INTELLIGENCE",
-    items: [
-      { to: "/evaluation", label: "Model Performance", icon: BarChart3 },
-      { to: "/qa", label: "Document Assistant", icon: MessageSquareText },
+      { to: "/review", label: "Document Review", icon: FileCheck2 },
+      { to: "/history", label: "Document History", icon: Archive },
     ],
   },
 ];
@@ -51,28 +42,16 @@ function getRouteMetadata(pathname) {
     const parts = pathname.split("/");
     const id = parts[2];
     return {
-      title: "Verification",
+      title: "Document Review",
       breadcrumbs: id
-        ? ["Dashboard", "Verification", `${id.slice(0, 8)}`]
-        : ["Dashboard", "Verification"],
+        ? ["Dashboard", "Document Review", `${id.slice(0, 8)}`]
+        : ["Dashboard", "Document Review"],
     };
   }
   if (pathname === "/history") {
     return {
-      title: "Document Archive",
-      breadcrumbs: ["Dashboard", "Document Archive"],
-    };
-  }
-  if (pathname === "/evaluation") {
-    return {
-      title: "Model Performance",
-      breadcrumbs: ["Dashboard", "Model Performance"],
-    };
-  }
-  if (pathname === "/qa") {
-    return {
-      title: "Document Assistant",
-      breadcrumbs: ["Dashboard", "Document Assistant"],
+      title: "Document History",
+      breadcrumbs: ["Dashboard", "Document History"],
     };
   }
   return {

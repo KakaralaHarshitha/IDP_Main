@@ -522,3 +522,421 @@ def validate_financials(
 ) -> FinancialValidationResult:
     """Convenience helper for invoice financial validation."""
     return FinancialValidator.validate(fields, line_items=line_items, tolerance=tolerance)
+
+
+_MISSING_TOKENS = {"", "not found", "none", "null", "n/a", "-"}
+MANDATORY_INVOICE_FIELDS = ("invoice_number", "invoice_date", "vendor_name", "total_amount")
+INVOICE_NUMERIC_FIELDS = ("subtotal", "tax_amount", "discount", "total_amount")
+
+
+def _is_present(value: Any) -> bool:
+    if value is None:
+        return False
+    return str(value).strip().lower() not in _MISSING_TOKENS
+
+
+def _make_check(
+    rule: str,
+    label: str,
+    status: str,
+    message: str,
+    field: str | None = None,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "rule": rule,
+        "label": label,
+        "status": status,
+        "message": message,
+    }
+    if field:
+        item["field"] = field
+    return item
+
+
+def validate_document(
+    fields: dict[str, Any] | None,
+    document_type: str = "Unknown",
+    extracted_fields: dict[str, Any] | None = None,
+    line_items: list[dict[str, Any]] | None = None,
+    tolerance: float = 0.05,
+) -> dict[str, Any]:
+    """Run deterministic rule-based validation on extracted document fields.
+
+    Produces structured check statuses ('Valid', 'Warning', 'Error') covering:
+    - Mandatory field completeness
+    - Date format & ambiguous date checks
+    - Numeric format checks
+    - Line-item quantity * unit price calculations
+    - Subtotal, tax, discount, and final total consistency
+
+    Never mutates or overwrites original extracted values.
+    """
+    doc_fields = dict(fields or {})
+    form_fields = dict(extracted_fields or {})
+    items = list(line_items or [])
+    checks: list[dict[str, Any]] = []
+    missing_mandatory: list[str] = []
+    date_details: dict[str, Any] = {}
+    line_item_checks: list[dict[str, Any]] = []
+    fin_result = FinancialValidationResult()
+
+    if document_type == "Invoice":
+        # 1. Mandatory fields check
+        for key in MANDATORY_INVOICE_FIELDS:
+            if not _is_present(doc_fields.get(key)):
+                missing_mandatory.append(key)
+
+        if missing_mandatory:
+            checks.append(
+                _make_check(
+                    "mandatory_fields",
+                    "Mandatory Fields",
+                    "Error",
+                    f"Missing mandatory invoice fields: {', '.join(missing_mandatory)}",
+                    field=missing_mandatory[0],
+                )
+            )
+        else:
+            checks.append(
+                _make_check(
+                    "mandatory_fields",
+                    "Mandatory Fields",
+                    "Valid",
+                    "All mandatory invoice fields are present.",
+                )
+            )
+
+        # 2. Date format & ambiguity validation
+        parsed_iso_dates: dict[str, str] = {}
+        for date_key in ("invoice_date", "due_date"):
+            raw_date = doc_fields.get(date_key)
+            if not _is_present(raw_date):
+                if date_key == "invoice_date":
+                    date_details[date_key] = {"status": "missing"}
+                continue
+            d_res = DateNormalizer.normalize(str(raw_date))
+            date_details[date_key] = d_res.to_dict()
+            if d_res.is_ambiguous:
+                checks.append(
+                    _make_check(
+                        f"date_ambiguous_{date_key}",
+                        f"Ambiguous {date_key.replace('_', ' ').title()}",
+                        "Warning",
+                        f"Date '{raw_date}' is ambiguous (DD/MM vs MM/DD; candidates: {', '.join(d_res.possible_dates)}).",
+                        field=date_key,
+                    )
+                )
+            elif not d_res.is_valid:
+                checks.append(
+                    _make_check(
+                        f"date_format_{date_key}",
+                        f"{date_key.replace('_', ' ').title()} Format",
+                        "Error",
+                        d_res.error or f"Invalid date format for {date_key}: '{raw_date}'",
+                        field=date_key,
+                    )
+                )
+            else:
+                checks.append(
+                    _make_check(
+                        f"date_format_{date_key}",
+                        f"{date_key.replace('_', ' ').title()} Format",
+                        "Valid",
+                        f"Valid date '{raw_date}' ({d_res.normalized}).",
+                        field=date_key,
+                    )
+                )
+            if d_res.is_valid and d_res.normalized:
+                parsed_iso_dates[date_key] = d_res.normalized
+
+        if "invoice_date" in parsed_iso_dates and "due_date" in parsed_iso_dates:
+            if parsed_iso_dates["due_date"] < parsed_iso_dates["invoice_date"]:
+                checks.append(
+                    _make_check(
+                        "date_order",
+                        "Invoice & Due Date Order",
+                        "Warning",
+                        f"Due date ({parsed_iso_dates['due_date']}) precedes invoice date ({parsed_iso_dates['invoice_date']}).",
+                        field="due_date",
+                    )
+                )
+
+        # 3. Numeric field validation
+        numeric_errors: list[str] = []
+        for num_key in INVOICE_NUMERIC_FIELDS:
+            raw_num = doc_fields.get(num_key)
+            if not _is_present(raw_num):
+                continue
+            parsed_num = parse_numeric(raw_num)
+            if parsed_num is None:
+                numeric_errors.append(f"{num_key} ('{raw_num}') is not a valid number")
+            elif parsed_num < 0:
+                numeric_errors.append(f"{num_key} ({parsed_num:.2f}) cannot be negative")
+
+        if numeric_errors:
+            checks.append(
+                _make_check(
+                    "numeric_fields",
+                    "Numeric Field Format",
+                    "Error",
+                    "; ".join(numeric_errors),
+                )
+            )
+        else:
+            checks.append(
+                _make_check(
+                    "numeric_fields",
+                    "Numeric Field Format",
+                    "Valid",
+                    "All extracted monetary fields have valid numeric formats.",
+                )
+            )
+
+        # 4. Line-item quantity * unit_price = item_total validation
+        normalized_items: list[dict[str, Any]] = []
+        item_mismatches: list[str] = []
+        for idx, item in enumerate(items, start=1):
+            qty = parse_numeric(item.get("quantity"))
+            unit_price = parse_numeric(item.get("unit_price"))
+            item_total = parse_numeric(item.get("item_total") or item.get("line_total"))
+            normalized_items.append({
+                "description": item.get("description"),
+                "quantity": qty,
+                "unit_price": unit_price,
+                "item_total": item_total,
+            })
+            if qty is not None and unit_price is not None and item_total is not None:
+                expected_item_total = round(qty * unit_price, 2)
+                diff = round(abs(expected_item_total - item_total), 2)
+                item_tol = max(tolerance, 0.05)
+                ok = diff <= item_tol
+                line_item_checks.append({
+                    "row": idx,
+                    "description": item.get("description") or f"Row {idx}",
+                    "expected_total": expected_item_total,
+                    "extracted_total": item_total,
+                    "difference": diff,
+                    "status": "Valid" if ok else "Error",
+                })
+                if not ok:
+                    item_mismatches.append(
+                        f"Row {idx}: {qty:g} x {unit_price:.2f} = {expected_item_total:.2f}, extracted {item_total:.2f}"
+                    )
+
+        if line_item_checks:
+            if item_mismatches:
+                checks.append(
+                    _make_check(
+                        "line_item_math",
+                        "Quantity & Unit Price Calculation",
+                        "Error",
+                        "; ".join(item_mismatches),
+                    )
+                )
+            else:
+                checks.append(
+                    _make_check(
+                        "line_item_math",
+                        "Quantity & Unit Price Calculation",
+                        "Valid",
+                        f"Verified {len(line_item_checks)} line-item calculation(s) (qty x unit price).",
+                    )
+                )
+
+        # 5. Subtotal, tax, discount, and final total consistency
+        fin_result = FinancialValidator.validate(
+            doc_fields,
+            line_items=normalized_items if normalized_items else None,
+            tolerance=tolerance,
+        )
+
+        # Subtotal consistency check (line items sum vs subtotal)
+        if fin_result.line_items_consistent is True:
+            checks.append(
+                _make_check(
+                    "subtotal_consistency",
+                    "Subtotal Calculation",
+                    "Valid",
+                    f"Line items sum ({fin_result.line_items_sum:.2f}) matches extracted subtotal/total.",
+                    field="subtotal",
+                )
+            )
+        elif fin_result.line_items_consistent is False:
+            checks.append(
+                _make_check(
+                    "subtotal_consistency",
+                    "Subtotal Calculation",
+                    "Error",
+                    f"Line items sum ({fin_result.line_items_sum:.2f}) differs from target amount by {fin_result.line_items_difference:.2f}.",
+                    field="subtotal",
+                )
+            )
+
+        # Tax, discount, and final total consistency check
+        fin_total_errors = [
+            err for err in fin_result.validation_errors
+            if "Line items sum" not in err and "Invalid numeric format" not in err
+        ]
+        if fin_total_errors:
+            checks.append(
+                _make_check(
+                    "total_consistency",
+                    "Tax, Discount & Final Total Consistency",
+                    "Error",
+                    "; ".join(fin_total_errors),
+                    field="total_amount",
+                )
+            )
+        elif fin_result.calculated_total is not None and fin_result.extracted_total is not None:
+            checks.append(
+                _make_check(
+                    "total_consistency",
+                    "Tax, Discount & Final Total Consistency",
+                    "Valid",
+                    f"Calculated total ({fin_result.calculated_total:.2f}) matches extracted total ({fin_result.extracted_total:.2f}).",
+                    field="total_amount",
+                )
+            )
+        elif _is_present(doc_fields.get("total_amount")) and not _is_present(doc_fields.get("subtotal")):
+            checks.append(
+                _make_check(
+                    "total_consistency",
+                    "Tax, Discount & Final Total Consistency",
+                    "Warning",
+                    "Subtotal not extracted; tax/discount arithmetic could not be cross-checked against total.",
+                    field="subtotal",
+                )
+            )
+
+    elif document_type == "Form":
+        pairs = form_fields.get("fields") if isinstance(form_fields.get("fields"), list) else []
+        meaningful: dict[str, Any] = {}
+        for pair in pairs:
+            if isinstance(pair, dict) and pair.get("label") and _is_present(pair.get("value")):
+                meaningful[str(pair["label"])] = pair["value"]
+        for k, v in form_fields.items():
+            if k not in {"document_type", "fields", "form_type"} and _is_present(v):
+                meaningful.setdefault(k, v)
+        if not meaningful:
+            checks.append(
+                _make_check(
+                    "form_completeness",
+                    "Form Field Completeness",
+                    "Error",
+                    "No structured fields could be extracted from the form.",
+                )
+            )
+        elif len(meaningful) < 2:
+            checks.append(
+                _make_check(
+                    "form_completeness",
+                    "Form Field Completeness",
+                    "Warning",
+                    f"Only {len(meaningful)} form field extracted; manual review recommended.",
+                )
+            )
+        else:
+            checks.append(
+                _make_check(
+                    "form_completeness",
+                    "Form Field Completeness",
+                    "Valid",
+                    f"Extracted {len(meaningful)} structured form field(s).",
+                )
+            )
+
+        for key, value in meaningful.items():
+            key_lower = key.lower()
+            if "date" in key_lower or key_lower == "dob":
+                d_res = DateNormalizer.normalize(str(value))
+                date_details[key] = d_res.to_dict()
+                if d_res.is_ambiguous:
+                    checks.append(
+                        _make_check(
+                            f"date_ambiguous_{key}",
+                            f"Ambiguous {key.replace('_', ' ').title()}",
+                            "Warning",
+                            f"Date '{value}' is ambiguous (DD/MM vs MM/DD; candidates: {', '.join(d_res.possible_dates)}).",
+                            field=key,
+                        )
+                    )
+                elif not d_res.is_valid:
+                    checks.append(
+                        _make_check(
+                            f"date_format_{key}",
+                            f"{key.replace('_', ' ').title()} Format",
+                            "Error",
+                            d_res.error or f"Invalid date format for {key}: '{value}'",
+                            field=key,
+                        )
+                    )
+                else:
+                    checks.append(
+                        _make_check(
+                            f"date_format_{key}",
+                            f"{key.replace('_', ' ').title()} Format",
+                            "Valid",
+                            f"Valid date '{value}' ({d_res.normalized}).",
+                            field=key,
+                        )
+                    )
+            elif "email" in key_lower:
+                email_val = str(value).strip()
+                if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email_val):
+                    checks.append(
+                        _make_check(
+                            f"email_format_{key}",
+                            "Email Format",
+                            "Warning",
+                            f"Extracted email '{email_val}' may be incomplete.",
+                            field=key,
+                        )
+                    )
+                else:
+                    checks.append(
+                        _make_check(
+                            f"email_format_{key}",
+                            "Email Format",
+                            "Valid",
+                            f"Valid email format '{email_val}'.",
+                            field=key,
+                        )
+                    )
+    else:
+        checks.append(
+            _make_check(
+                "document_classification",
+                "Document Classification",
+                "Warning",
+                "Document classified as Unknown; neither Invoice nor Form keywords matched strongly.",
+                field="document_type",
+            )
+        )
+
+    errors_count = sum(1 for c in checks if c["status"] == "Error")
+    warnings_count = sum(1 for c in checks if c["status"] == "Warning")
+    passed_count = sum(1 for c in checks if c["status"] == "Valid")
+
+    if errors_count > 0:
+        overall_status = "Error"
+    elif warnings_count > 0:
+        overall_status = "Warning"
+    else:
+        overall_status = "Valid"
+
+    return {
+        "status": overall_status,
+        "is_valid": overall_status != "Error",
+        "document_type": document_type,
+        "summary": {
+            "passed": passed_count,
+            "warnings": warnings_count,
+            "errors": errors_count,
+            "total_checks": len(checks),
+        },
+        "checks": checks,
+        "missing_mandatory_fields": missing_mandatory,
+        "dates": date_details,
+        "financial": fin_result.to_dict(),
+        "line_item_checks": line_item_checks,
+    }

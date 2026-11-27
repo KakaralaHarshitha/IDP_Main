@@ -98,29 +98,56 @@ export default function Dashboard() {
   const failedPct =
     totalDocuments > 0 ? Math.round((failedDocuments / totalDocuments) * 100) : 0;
 
-  // Extraction method breakdown from actual records
-  const layoutlmCount = useMemo(
-    () =>
-      documents.filter(
-        (d) =>
-          d.extraction_method === "layoutlm" ||
-          Boolean(d.layoutlm_fields && Object.keys(d.layoutlm_fields).length > 0)
-      ).length,
-    [documents]
-  );
+  // Dynamic metrics from SQLite backend
+  const sourceStats = stats?.by_text_source || {};
+  const pymupdfCount =
+    (sourceStats.pymupdf || 0) + (sourceStats["pymupdf+easyocr"] || 0) ||
+    documents.filter((d) => (d.text_source || "").includes("pymupdf")).length;
+  const easyocrCount =
+    sourceStats.easyocr ??
+    documents.filter((d) => d.text_source === "easyocr").length;
+  const totalWithSource = Math.max(1, pymupdfCount + easyocrCount);
+  const pymupdfPct =
+    pymupdfCount + easyocrCount > 0 ? Math.round((pymupdfCount / totalWithSource) * 100) : 0;
+  const easyocrPct = pymupdfCount + easyocrCount > 0 ? 100 - pymupdfPct : 0;
 
-  const baselineCount = Math.max(0, documents.length - layoutlmCount);
-  const layoutlmPct =
-    documents.length > 0 ? Math.round((layoutlmCount / documents.length) * 100) : 0;
-  const baselinePct = documents.length > 0 ? 100 - layoutlmPct : 0;
+  const typeStats = stats?.by_type || {};
+  const invoiceCount =
+    typeStats.Invoice ?? documents.filter((d) => d.document_type === "Invoice").length;
+  const formCount =
+    typeStats.Form ?? documents.filter((d) => d.document_type === "Form").length;
+  const unknownCount =
+    typeStats.Unknown ??
+    documents.filter((d) => !d.document_type || d.document_type === "Unknown").length;
+
+  const valStats = stats?.by_validation_status || {};
+  const validDocsCount =
+    valStats.Valid ??
+    documents.filter((d) => d.validation_results?.status === "Valid").length;
+  const warningDocsCount =
+    valStats.Warning ??
+    documents.filter((d) => d.validation_results?.status === "Warning").length;
+  const errorDocsCount =
+    valStats.Error ??
+    documents.filter((d) => d.validation_results?.status === "Error").length;
 
   const avgCoverage =
     stats?.average_heuristic_coverage != null
       ? `${stats.average_heuristic_coverage}%`
       : "—";
 
-  // Upload activity grouped by date from real backend records
+  // Upload activity grouped by date from real SQLite backend records
   const activitySeries = useMemo(() => {
+    if (Array.isArray(stats?.recent_activity) && stats.recent_activity.length > 0) {
+      return stats.recent_activity.slice(-6).map((item) => {
+        const parsed = item.date ? new Date(`${item.date}T00:00:00`) : null;
+        const label =
+          parsed && !isNaN(parsed.getTime())
+            ? parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+            : item.date || "Unknown";
+        return { label, count: item.total || 0 };
+      });
+    }
     const countsByDate = new Map();
     const sorted = [...documents].sort(
       (a, b) => new Date(a.uploaded_at || 0) - new Date(b.uploaded_at || 0)
@@ -138,21 +165,18 @@ export default function Dashboard() {
       count,
     }));
     return entries.slice(-6);
-  }, [documents]);
+  }, [documents, stats]);
 
   // Client-side search and filter over recent documents
   const filteredDocuments = useMemo(() => {
     return documents.filter((doc) => {
-      const isLayoutLM =
-        doc.extraction_method === "layoutlm" ||
-        Boolean(doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0);
-      const activeFields =
-        isLayoutLM && doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0
-          ? doc.layoutlm_fields
-          : doc.invoice_fields || doc.extracted_fields || {};
+      const activeFields = doc.invoice_fields || doc.extracted_fields || {};
+      const src = (doc.text_source || "").toLowerCase();
 
-      if (methodFilter === "layoutlm" && !isLayoutLM) return false;
-      if (methodFilter === "baseline" && isLayoutLM) return false;
+      if (methodFilter === "pymupdf" && !src.includes("pymupdf")) return false;
+      if (methodFilter === "easyocr" && !src.includes("easyocr")) return false;
+      if (methodFilter === "Invoice" && doc.document_type !== "Invoice") return false;
+      if (methodFilter === "Form" && doc.document_type !== "Form") return false;
 
       if (statusFilter === "verified" && !doc.verified) return false;
       if (statusFilter === "review" && (doc.verified || doc.processing_status === "failed")) return false;
@@ -163,12 +187,12 @@ export default function Dashboard() {
         const filename = (doc.filename || "").toLowerCase();
         const vendor = (activeFields.vendor_name || activeFields.company_name || "").toLowerCase();
         const invNum = (activeFields.invoice_number || "").toLowerCase();
-        const gstNum = (activeFields.gst_number || activeFields.vendor_gstin || "").toLowerCase();
+        const formType = (doc.extracted_fields?.form_type || "").toLowerCase();
         return (
           filename.includes(q) ||
           vendor.includes(q) ||
           invNum.includes(q) ||
-          gstNum.includes(q)
+          formType.includes(q)
         );
       }
 
@@ -205,7 +229,7 @@ export default function Dashboard() {
           </h2>
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
             <p style={{ margin: 0, fontSize: "13.5px", color: "#6F6878" }}>
-              Monitor OCR ingestion, LayoutLMv3 field extraction, validation, and document review status.
+              Monitor PyMuPDF ingestion, OpenCV + EasyOCR extraction, rule-based validation, and review status.
             </p>
             {lastUpdated && (
               <span style={{ fontSize: "12px", color: "#6F6878" }}>
@@ -343,9 +367,9 @@ export default function Dashboard() {
           loading={loading}
           icon={<Gauge size={16} color="#967BAF" />}
           iconBg="#EEE7F5"
-          title="Average Processing Time"
-          value={totalDocuments > 0 ? "1.2s" : "—"}
-          description="OCR & LayoutLMv3 per page"
+          title="Validation Passed"
+          value={validDocsCount}
+          description={`Avg coverage ${avgCoverage} • ${warningDocsCount} warn / ${errorDocsCount} err`}
         />
       </div>
 
@@ -390,7 +414,7 @@ export default function Dashboard() {
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               <StatusProgressRow
-                label="Processed Documents"
+                label="Successfully Processed"
                 count={processedDocuments}
                 percentage={processedPct}
                 color="#967BAF"
@@ -402,7 +426,7 @@ export default function Dashboard() {
                 color="#C6B2D9"
               />
               <StatusProgressRow
-                label="Failed Documents"
+                label="Failed Processing"
                 count={failedDocuments}
                 percentage={failedPct}
                 color="#B43C4E"
@@ -411,7 +435,7 @@ export default function Dashboard() {
           )}
         </section>
 
-        {/* B. Extraction Performance */}
+        {/* B. Document Category & Extraction Source */}
         <section
           style={{
             backgroundColor: "#FFFFFF",
@@ -424,10 +448,10 @@ export default function Dashboard() {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
             <div>
               <h3 style={{ fontSize: "14.5px", fontWeight: "600", color: "#30283A", margin: "0 0 2px" }}>
-                Extraction Performance
+                Document Categories
               </h3>
               <p style={{ fontSize: "12px", color: "#6F6878", margin: 0 }}>
-                LayoutLMv3 vs baseline OCR share
+                Classification & PyMuPDF vs EasyOCR share
               </p>
             </div>
             <span
@@ -456,63 +480,75 @@ export default function Dashboard() {
                   backgroundColor: "#EFEAF5",
                   display: "flex",
                   overflow: "hidden",
-                  marginBottom: "14px",
+                  marginBottom: "12px",
                 }}
               >
-                {layoutlmCount > 0 && (
+                {pymupdfCount > 0 && (
                   <div
-                    title={`LayoutLMv3: ${layoutlmCount} (${layoutlmPct}%)`}
-                    style={{ width: `${layoutlmPct}%`, backgroundColor: "#967BAF" }}
+                    title={`PyMuPDF: ${pymupdfCount} (${pymupdfPct}%)`}
+                    style={{ width: `${pymupdfPct}%`, backgroundColor: "#967BAF" }}
                   />
                 )}
-                {baselineCount > 0 && (
+                {easyocrCount > 0 && (
                   <div
-                    title={`Baseline OCR: ${baselineCount} (${baselinePct}%)`}
-                    style={{ width: `${baselinePct}%`, backgroundColor: "#C6B2D9" }}
+                    title={`EasyOCR: ${easyocrCount} (${easyocrPct}%)`}
+                    style={{ width: `${easyocrPct}%`, backgroundColor: "#C6B2D9" }}
                   />
                 )}
               </div>
 
-              <div className="stat-grid-2">
+              <div className="stat-grid-2" style={{ marginBottom: "10px" }}>
                 <div
                   style={{
-                    padding: "10px 12px",
+                    padding: "8px 10px",
                     borderRadius: "8px",
                     backgroundColor: "#FCFBFE",
                     border: "1px solid #EAE5EF",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#30283A", fontWeight: "600" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "2px" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "#30283A", fontWeight: "600" }}>
                       <span style={{ width: "8px", height: "8px", borderRadius: "50%", backgroundColor: "#967BAF" }} />
-                      LayoutLMv3
+                      PyMuPDF
                     </span>
-                    <span style={{ fontSize: "11.5px", color: "#967BAF", fontWeight: "600" }}>{layoutlmPct}%</span>
+                    <span style={{ fontSize: "11px", color: "#967BAF", fontWeight: "600" }}>{pymupdfPct}%</span>
                   </div>
-                  <div style={{ fontSize: "18px", fontWeight: "700", color: "#30283A" }}>
-                    {layoutlmCount} <span style={{ fontSize: "12px", fontWeight: "400", color: "#6F6878" }}>docs</span>
+                  <div style={{ fontSize: "16px", fontWeight: "700", color: "#30283A" }}>
+                    {pymupdfCount} <span style={{ fontSize: "11.5px", fontWeight: "400", color: "#6F6878" }}>docs</span>
                   </div>
                 </div>
 
                 <div
                   style={{
-                    padding: "10px 12px",
+                    padding: "8px 10px",
                     borderRadius: "8px",
                     backgroundColor: "#FCFBFE",
                     border: "1px solid #EAE5EF",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#30283A", fontWeight: "600" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "2px" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "#30283A", fontWeight: "600" }}>
                       <span style={{ width: "8px", height: "8px", borderRadius: "50%", backgroundColor: "#C6B2D9" }} />
-                      Baseline OCR
+                      EasyOCR
                     </span>
-                    <span style={{ fontSize: "11.5px", color: "#6F6878", fontWeight: "600" }}>{baselinePct}%</span>
+                    <span style={{ fontSize: "11px", color: "#6F6878", fontWeight: "600" }}>{easyocrPct}%</span>
                   </div>
-                  <div style={{ fontSize: "18px", fontWeight: "700", color: "#30283A" }}>
-                    {baselineCount} <span style={{ fontSize: "12px", fontWeight: "400", color: "#6F6878" }}>docs</span>
+                  <div style={{ fontSize: "16px", fontWeight: "700", color: "#30283A" }}>
+                    {easyocrCount} <span style={{ fontSize: "11.5px", fontWeight: "400", color: "#6F6878" }}>docs</span>
                   </div>
                 </div>
+              </div>
+
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "11.5px" }}>
+                <span style={{ padding: "3px 8px", borderRadius: "6px", backgroundColor: "#EEE7F5", color: "#40334F", fontWeight: "600" }}>
+                  Invoices: {invoiceCount}
+                </span>
+                <span style={{ padding: "3px 8px", borderRadius: "6px", backgroundColor: "#F8F7FB", border: "1px solid #EAE5EF", color: "#30283A", fontWeight: "600" }}>
+                  Forms: {formCount}
+                </span>
+                <span style={{ padding: "3px 8px", borderRadius: "6px", backgroundColor: "#F8F7FB", border: "1px solid #EAE5EF", color: "#6F6878", fontWeight: "600" }}>
+                  Unknown: {unknownCount}
+                </span>
               </div>
             </div>
           )}
@@ -690,7 +726,7 @@ export default function Dashboard() {
             <select
               value={methodFilter}
               onChange={(e) => setMethodFilter(e.target.value)}
-              aria-label="Filter by extraction method"
+              aria-label="Filter by source or category"
               style={{
                 padding: "7px 10px",
                 fontSize: "12.5px",
@@ -702,9 +738,11 @@ export default function Dashboard() {
                 cursor: "pointer",
               }}
             >
-              <option value="all">All Methods</option>
-              <option value="layoutlm">LayoutLMv3</option>
-              <option value="baseline">Baseline OCR</option>
+              <option value="all">All Sources & Types</option>
+              <option value="pymupdf">PyMuPDF (Digital PDF)</option>
+              <option value="easyocr">EasyOCR (Scanned / Image)</option>
+              <option value="Invoice">Invoices</option>
+              <option value="Form">Forms</option>
             </select>
 
             <select
@@ -799,7 +837,7 @@ export default function Dashboard() {
             <p style={{ fontSize: "13px", color: "#6F6878", margin: "0 0 16px" }}>
               {hasActiveFilters
                 ? "Try adjusting your search or filter selections."
-                : "Upload a PDF or image invoice to run OCR and LayoutLMv3 extraction."}
+                : "Upload a PDF, JPG, or PNG document to run PyMuPDF, OpenCV, EasyOCR, and rule-based validation."}
             </p>
             {hasActiveFilters ? (
               <button
@@ -865,16 +903,28 @@ export default function Dashboard() {
               </thead>
               <tbody>
                 {filteredDocuments.map((doc) => {
-                  const isLayoutLM =
-                    doc.extraction_method === "layoutlm" ||
-                    Boolean(doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0);
-                  const activeFields =
-                    isLayoutLM && doc.layoutlm_fields && Object.keys(doc.layoutlm_fields).length > 0
-                      ? doc.layoutlm_fields
-                      : doc.invoice_fields || doc.extracted_fields || {};
+                  const activeFields = doc.invoice_fields || doc.extracted_fields || {};
+                  const textSourceLabel =
+                    doc.text_source === "pymupdf"
+                      ? "PyMuPDF"
+                      : doc.text_source === "easyocr"
+                      ? "EasyOCR"
+                      : doc.text_source === "pymupdf+easyocr"
+                      ? "PyMuPDF + EasyOCR"
+                      : "Rule-Based";
+                  const valStatus = doc.validation_results?.status;
 
-                  const vendorName = activeFields.vendor_name || activeFields.company_name || "—";
-                  const invoiceNumber = activeFields.invoice_number || "—";
+                  const vendorName =
+                    activeFields.vendor_name ||
+                    activeFields.company_name ||
+                    doc.extracted_fields?.form_type ||
+                    "—";
+                  const invoiceNumber =
+                    doc.document_type === "Form"
+                      ? doc.extracted_fields?.["Application Number"] || "Form"
+                      : activeFields.invoice_number && activeFields.invoice_number !== "Not found"
+                      ? activeFields.invoice_number
+                      : "—";
                   const rawTotal = activeFields.total_amount || activeFields.subtotal || null;
                   const currency =
                     activeFields.currency && activeFields.currency !== "Not found"
@@ -939,19 +989,45 @@ export default function Dashboard() {
                       </td>
 
                       <td style={{ padding: "12px 12px", whiteSpace: "nowrap" }}>
-                        <span
-                          style={{
-                            padding: "3px 9px",
-                            borderRadius: "9999px",
-                            backgroundColor: isLayoutLM ? "#EEE7F5" : "#F8F7FB",
-                            color: isLayoutLM ? "#40334F" : "#6F6878",
-                            border: `1px solid ${isLayoutLM ? "#D8CBE6" : "#EAE5EF"}`,
-                            fontWeight: "600",
-                            fontSize: "11.5px",
-                          }}
-                        >
-                          {isLayoutLM ? "LayoutLMv3" : "Baseline OCR"}
-                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                          <span
+                            style={{
+                              padding: "3px 9px",
+                              borderRadius: "9999px",
+                              backgroundColor: doc.text_source === "pymupdf" ? "#EEE7F5" : "#F8F7FB",
+                              color: doc.text_source === "pymupdf" ? "#40334F" : "#6F6878",
+                              border: `1px solid ${doc.text_source === "pymupdf" ? "#D8CBE6" : "#EAE5EF"}`,
+                              fontWeight: "600",
+                              fontSize: "11.5px",
+                            }}
+                          >
+                            {textSourceLabel}
+                          </span>
+                          {valStatus && (
+                            <span
+                              style={{
+                                padding: "2px 7px",
+                                borderRadius: "9999px",
+                                fontSize: "11px",
+                                fontWeight: "600",
+                                backgroundColor:
+                                  valStatus === "Valid"
+                                    ? "#EEF7F3"
+                                    : valStatus === "Warning"
+                                    ? "#FDF7ED"
+                                    : "#FDF1F3",
+                                color:
+                                  valStatus === "Valid"
+                                    ? "#2E6F56"
+                                    : valStatus === "Warning"
+                                    ? "#9A5B13"
+                                    : "#B43C4E",
+                              }}
+                            >
+                              {valStatus}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td style={{ padding: "12px 12px", whiteSpace: "nowrap" }}>
